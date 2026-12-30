@@ -37,6 +37,15 @@ _CREDIT_WORDS = {"ceviri", "ve", "altyazi", "altyazilar", "mk", "m", "k"}
 _PUNCTUATION = re.compile(r"[^\w\s]", re.UNICODE)
 _SPACES = re.compile(r"\s+")
 
+# Hybrid adaptive VAD thresholds for high-floor / high-gain digital mics (Issue #187).
+# Only relax the relative gate when both the floor and the speech peaks sit high
+# AND the recording still shows meaningful dynamic separation above steady hum/fan.
+HIGH_NOISE_FLOOR_DB = -35.0
+HIGH_LEVEL_SPEECH_DB = -25.0
+MIN_ADAPTIVE_DYNAMIC_DB = 4.0
+MIN_ADAPTIVE_MARGIN_DB = 4.0
+ADAPTIVE_MARGIN_SCALE = 0.4
+
 
 def to_db(value):
     return 20 * math.log10(value) if value > 0 else -120.0
@@ -49,11 +58,29 @@ def _percentile(values, fraction):
     return values[index]
 
 
+def effective_margin_db(noise_db, speech_db, margin_db=10.0):
+    """Return the relative speech gate margin, relaxed for high-floor mics.
+
+    On high-gain laptop/digital microphones, real speech often reaches strong
+    absolute levels (>= -25 dB) while staying only 4-7 dB above a noisy floor
+    (>= -35 dB). Steady fan noise and flat hum fail either the speech level or
+    the minimum dynamic check, so they keep the full configured margin.
+    """
+    dynamic_db = speech_db - noise_db
+    if (noise_db >= HIGH_NOISE_FLOOR_DB
+            and speech_db >= HIGH_LEVEL_SPEECH_DB
+            and dynamic_db >= MIN_ADAPTIVE_DYNAMIC_DB):
+        return min(margin_db, max(MIN_ADAPTIVE_MARGIN_DB,
+                                  margin_db * ADAPTIVE_MARGIN_SCALE))
+    return margin_db
+
+
 def analyse(rms_values, chunk_seconds, margin_db=10.0):
     """Turn per-chunk RMS levels into the numbers the decision needs."""
     if not rms_values:
         return {"noise_db": -120.0, "speech_db": -120.0,
-                "dynamic_db": 0.0, "voiced_seconds": 0.0}
+                "dynamic_db": 0.0, "voiced_seconds": 0.0,
+                "effective_margin_db": float(margin_db)}
 
     ordered = sorted(rms_values)
     noise = _percentile(ordered, 0.10)
@@ -61,7 +88,8 @@ def analyse(rms_values, chunk_seconds, margin_db=10.0):
     noise_db, speech_db = to_db(noise), to_db(speech)
 
     # Anything this far above the recording's own floor counts as voice.
-    gate_db = noise_db + margin_db
+    eff_margin = effective_margin_db(noise_db, speech_db, margin_db)
+    gate_db = noise_db + eff_margin
     voiced = sum(1 for value in rms_values if to_db(value) >= gate_db)
 
     return {
@@ -69,26 +97,34 @@ def analyse(rms_values, chunk_seconds, margin_db=10.0):
         "speech_db": speech_db,
         "dynamic_db": speech_db - noise_db,
         "voiced_seconds": voiced * chunk_seconds,
+        "effective_margin_db": eff_margin,
     }
 
 
-def is_silent(stats, silence_db=-55.0, margin_db=10.0, min_voiced_seconds=0.3):
-    """True when the recording holds no speech worth sending to the API.
+def diagnose(stats, silence_db=-55.0, margin_db=10.0, min_voiced_seconds=0.3):
+    """Return ``(silent, reason_code)`` explaining the silence decision.
 
-    Three independent reasons, any one of which is enough:
-      * the loud end of the recording is below the absolute floor
-      * nothing rose far enough above the noise floor for long enough
-      * the level never moved, meaning steady hiss, hum or fan noise
+    Three independent rejection reasons, any one of which is enough:
+      * ``below_silence_floor``: loud end is below the absolute floor
+      * ``insufficient_voiced_duration``: not enough time above the gate
+      * ``flat_dynamics_near_floor``: steady hiss, hum or fan noise near floor
+    Otherwise returns ``(False, "speech_detected")``.
     """
     if stats["speech_db"] < silence_db:
-        return True
+        return True, "below_silence_floor"
     if stats["voiced_seconds"] < min_voiced_seconds:
-        return True
+        return True, "insufficient_voiced_duration"
     # Only distrust flat dynamics near the floor; a loud, evenly-spoken
     # sentence legitimately has a narrow range.
     if stats["speech_db"] < silence_db + 12 and stats["dynamic_db"] < margin_db * 0.6:
-        return True
-    return False
+        return True, "flat_dynamics_near_floor"
+    return False, "speech_detected"
+
+
+def is_silent(stats, silence_db=-55.0, margin_db=10.0, min_voiced_seconds=0.3):
+    """True when the recording holds no speech worth sending to the API."""
+    silent, _ = diagnose(stats, silence_db, margin_db, min_voiced_seconds)
+    return silent
 
 
 def _is_subtitle_credit(words):
