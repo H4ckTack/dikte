@@ -15,6 +15,7 @@ from PyQt6.QtGui import (QAction, QDesktopServices, QFont, QGuiApplication, QKey
                          QTextListFormat)
 from PyQt6.QtWidgets import (
     QAbstractButton, QAbstractItemView, QAbstractSpinBox, QButtonGroup, QCheckBox, QComboBox, QDialog,
+    QDoubleSpinBox,
     QFileDialog, QFormLayout, QFrame, QGroupBox, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit,
     QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QTabWidget, QTextBrowser,
@@ -1402,7 +1403,7 @@ class SettingsWindow(QDialog):
         # The stylesheet's padding does not reach the editor inside a spin
         # box, so its text would sit against the frame while every combo and
         # line edit beside it starts 7 px in.
-        for box in self.findChildren(QSpinBox):
+        for box in self.findChildren((QSpinBox, QDoubleSpinBox)):
             box.lineEdit().setTextMargins(7, 0, 0, 0)
         # A long entry (a model file and its "not downloaded" note) would
         # otherwise set the box's minimum width and push the page sideways.
@@ -1469,8 +1470,8 @@ class SettingsWindow(QDialog):
         stretch = {self.mic, self.meeting_mic, self.meeting_system, self.local_device,
                    self.meeting_provider}
         boxes = []
-        for box in self.tabs.findChildren((QComboBox, QSpinBox)):
-            if box in stretch or isinstance(box.parentWidget(), QSpinBox):
+        for box in self.tabs.findChildren((QComboBox, QSpinBox, QDoubleSpinBox)):
+            if box in stretch or isinstance(box.parentWidget(), QAbstractSpinBox):
                 continue
             owner = box.parentWidget()
             inside = False
@@ -1489,7 +1490,8 @@ class SettingsWindow(QDialog):
 
     def _boxes(self):
         return [box for box in self.tabs.findChildren(
-                    (QLineEdit, QComboBox, QCheckBox, QSpinBox, QPlainTextEdit))
+                    (QLineEdit, QComboBox, QCheckBox, QSpinBox, QDoubleSpinBox,
+                     QPlainTextEdit))
                 if not profiles_ui.owned(box)]
 
     def _page_of(self, widget):
@@ -1631,6 +1633,11 @@ class SettingsWindow(QDialog):
 
     def _apply_theme(self, name):
         theme.apply(self, name)
+        # The stylesheet names QSpinBox, which a box with decimals is not one
+        # of, so the same rules are handed to those under their own name.
+        rules = self.styleSheet().replace("QSpinBox", "QDoubleSpinBox")
+        for box in self.findChildren(QDoubleSpinBox):
+            box.setStyleSheet(rules)
         self._paint_nav()
         for badge in self.findChildren((widgets.GlyphLabel, widgets.Badge, widgets.GlyphButton)):
             badge.restyle()
@@ -1857,14 +1864,31 @@ class SettingsWindow(QDialog):
         form.addRow("", self.skip_silent)
 
         self.silence_db = QSpinBox()
-        self.silence_db.setRange(-80, -20)
+        self.silence_db.setRange(*map(int, cfg.LIMITS["silence_db"]))
         self.silence_db.setSuffix(" dB")
-        self.silence_db.setToolTip(t(
-            "Speech also has to rise {margin} dB above the recording's own noise "
-            "floor, so this absolute floor rarely needs touching. Lower it if quiet "
-            "speech gets dropped; raise it if noise still gets through.",
-            margin=10,
-        ))
+
+        self.speech_margin_db = QDoubleSpinBox()
+        self.speech_margin_db.setDecimals(1)
+        self.speech_margin_db.setSingleStep(0.5)
+        self.speech_margin_db.setRange(*cfg.LIMITS["speech_margin_db"])
+        self.speech_margin_db.setSuffix(" dB")
+        self.speech_margin_db.setToolTip(t(
+            "How far speech has to rise above the recording's own noise floor. "
+            "Lower it if speech gets dropped in a noisy room; raise it if steady "
+            "noise still gets through."))
+        self.speech_margin_db.valueChanged.connect(self._sync_silence_tip)
+        # Once by hand: loading the value the box already starts at says nothing.
+        self._sync_silence_tip()
+
+        self.min_voiced_seconds = QDoubleSpinBox()
+        self.min_voiced_seconds.setDecimals(2)
+        self.min_voiced_seconds.setSingleStep(0.05)
+        self.min_voiced_seconds.setRange(*cfg.LIMITS["min_voiced_seconds"])
+        self.min_voiced_seconds.setSuffix(t(" s"))
+        self.min_voiced_seconds.setToolTip(t(
+            "A recording with less speech in it than this counts as silent. Lower "
+            "it if single short words get dropped; raise it if a click or a cough "
+            "gets through."))
 
         self.filter_hallucinations = QCheckBox(t("Remove phrases invented during silence"))
         self.filter_hallucinations.setToolTip(
@@ -1882,7 +1906,9 @@ class SettingsWindow(QDialog):
         self.keep_audio = QCheckBox(t("Keep the audio files"))
         self.keep_audio.setToolTip(t("Saved in {path}", path=str(cfg.RECORDINGS_DIR)))
         form.addRow("", self.keep_audio)
-        self._advanced(recording, form, (t("Silence threshold"), self.silence_db))
+        self._advanced(recording, form, (t("Silence threshold"), self.silence_db),
+                       (t("Speech margin"), self.speech_margin_db),
+                       (t("Shortest speech"), self.min_voiced_seconds))
 
         pasting, form = self._section(t("Pasting"))
         self.auto_paste = QCheckBox(t("Paste the text into the focused window"))
@@ -3684,6 +3710,15 @@ class SettingsWindow(QDialog):
 
     # ---- load / save ----------------------------------------------------
 
+    def _sync_silence_tip(self, *_):
+        """The silence threshold's tooltip, naming the margin the box holds."""
+        self.silence_db.setToolTip(t(
+            "Speech also has to rise {margin} dB above the recording's own noise "
+            "floor, so this absolute floor rarely needs touching. Lower it if quiet "
+            "speech gets dropped; raise it if noise still gets through.",
+            margin=f"{self.speech_margin_db.value():g}",
+        ))
+
     def _load(self):
         conf = self.conf
         self._select_data(self.ui_language, conf["ui_language"])
@@ -3705,6 +3740,8 @@ class SettingsWindow(QDialog):
         self.max_seconds.setValue(conf["max_seconds"])
         self.skip_silent.setChecked(conf["skip_silent"])
         self.silence_db.setValue(int(conf["silence_db"]))
+        self.speech_margin_db.setValue(conf["speech_margin_db"])
+        self.min_voiced_seconds.setValue(conf["min_voiced_seconds"])
         self.filter_hallucinations.setChecked(conf["filter_hallucinations"])
         self.audio_cues.setChecked(conf["audio_cues"])
         self.keep_audio.setChecked(conf["keep_audio"])
@@ -3895,6 +3932,8 @@ class SettingsWindow(QDialog):
         conf["max_seconds"] = self.max_seconds.value()
         conf["skip_silent"] = self.skip_silent.isChecked()
         conf["silence_db"] = float(self.silence_db.value())
+        conf["speech_margin_db"] = self.speech_margin_db.value()
+        conf["min_voiced_seconds"] = self.min_voiced_seconds.value()
         conf["filter_hallucinations"] = self.filter_hallucinations.isChecked()
         conf["audio_cues"] = self.audio_cues.isChecked()
         conf["keep_audio"] = self.keep_audio.isChecked()
