@@ -41,13 +41,13 @@ class Limits(DikteTest):
             ("min_voiced_seconds", 999.0, 5.0),
             ("silence_db", -200.0, -80.0),
             ("silence_db", 0, -20.0),
-            ("speech_margin_db", float("inf"), 30.0),
         ):
             with self.subTest(key=key, value=value):
                 self.assertEqual(self.config(**{key: value})[key], kept)
 
     def test_what_is_not_a_number_falls_back_to_the_default(self):
-        for value in (None, "loud", [], True, float("nan")):
+        for value in (None, "loud", [], True, float("nan"), float("inf"),
+                      float("-inf")):
             with self.subTest(value=value):
                 conf = self.config(speech_margin_db=value)
                 self.assertEqual(conf["speech_margin_db"], 10.0)
@@ -142,6 +142,11 @@ class Window(DikteTest):
             with self.subTest(key=key):
                 box = getattr(window, key)
                 self.assertEqual((box.minimum(), box.maximum()), limits)
+
+    def test_the_arrows_move_each_box_by_a_useful_step(self):
+        window = self.window(cfg.Config())
+        self.assertEqual(window.speech_margin_db.singleStep(), 0.5)
+        self.assertEqual(window.min_voiced_seconds.singleStep(), 0.05)
 
     def test_the_silence_tooltip_names_the_margin_in_use(self):
         window = self.window(self.config(speech_margin_db=17.5))

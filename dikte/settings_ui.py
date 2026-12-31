@@ -1869,6 +1869,7 @@ class SettingsWindow(QDialog):
 
         self.speech_margin_db = QDoubleSpinBox()
         self.speech_margin_db.setDecimals(1)
+        self.speech_margin_db.setSingleStep(0.5)
         self.speech_margin_db.setRange(*cfg.LIMITS["speech_margin_db"])
         self.speech_margin_db.setSuffix(" dB")
         self.speech_margin_db.setToolTip(t(

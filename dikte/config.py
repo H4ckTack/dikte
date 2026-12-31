@@ -763,7 +763,7 @@ def _within_limits(key, value):
         number = float(value)
     except (TypeError, ValueError, OverflowError):
         return DEFAULTS[key]
-    if isinstance(value, bool) or math.isnan(number):
+    if isinstance(value, bool) or not math.isfinite(number):
         return DEFAULTS[key]
     return min(high, max(low, number))
 
