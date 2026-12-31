@@ -46,6 +46,11 @@ MIN_ADAPTIVE_DYNAMIC_DB = 4.0
 MIN_ADAPTIVE_MARGIN_DB = 4.0
 ADAPTIVE_MARGIN_SCALE = 0.4
 
+REASON_BELOW_FLOOR = "below_silence_floor"
+REASON_INSUFFICIENT_VOICED = "insufficient_voiced_duration"
+REASON_FLAT_DYNAMICS = "flat_dynamics_near_floor"
+REASON_SPEECH_DETECTED = "speech_detected"
+
 
 def to_db(value):
     return 20 * math.log10(value) if value > 0 else -120.0
@@ -111,14 +116,14 @@ def diagnose(stats, silence_db=-55.0, margin_db=10.0, min_voiced_seconds=0.3):
     Otherwise returns ``(False, "speech_detected")``.
     """
     if stats["speech_db"] < silence_db:
-        return True, "below_silence_floor"
+        return True, REASON_BELOW_FLOOR
     if stats["voiced_seconds"] < min_voiced_seconds:
-        return True, "insufficient_voiced_duration"
+        return True, REASON_INSUFFICIENT_VOICED
     # Only distrust flat dynamics near the floor; a loud, evenly-spoken
     # sentence legitimately has a narrow range.
     if stats["speech_db"] < silence_db + 12 and stats["dynamic_db"] < margin_db * 0.6:
-        return True, "flat_dynamics_near_floor"
-    return False, "speech_detected"
+        return True, REASON_FLAT_DYNAMICS
+    return False, REASON_SPEECH_DETECTED
 
 
 def is_silent(stats, silence_db=-55.0, margin_db=10.0, min_voiced_seconds=0.3):
