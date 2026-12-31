@@ -58,6 +58,40 @@ def is_kept_recording(path):
             and os.path.isfile(real))
 
 
+def _silence_verdict(stats, silence_db, margin_db, min_voiced_seconds):
+    """(silent, reason): whether to drop a recording, and which rule said so.
+
+    vad.diagnose() is the one that knows. The rules below are vad.is_silent()'s
+    own, spelled out for a vad that only answers yes or no; they can go once
+    every branch has diagnose()."""
+    diagnose = getattr(vad, "diagnose", None)
+    if diagnose is not None:
+        return diagnose(stats, silence_db, margin_db, min_voiced_seconds)
+    if stats["speech_db"] < silence_db:
+        return True, "below_silence_floor"
+    if stats["voiced_seconds"] < min_voiced_seconds:
+        return True, "insufficient_voiced_duration"
+    if stats["speech_db"] < silence_db + 12 and stats["dynamic_db"] < margin_db * 0.6:
+        return True, "flat_dynamics_near_floor"
+    return False, "speech_detected"
+
+
+def _log_silence(stats, reason):
+    """One line for whoever is debugging a microphone.
+
+    The fields are named one by one rather than dumped, so nothing about the
+    recording beyond these numbers can end up in a log somebody pastes into a
+    bug report."""
+    fields = [f"noise_db={stats['noise_db']:.1f}",
+              f"speech_db={stats['speech_db']:.1f}",
+              f"dynamic_db={stats['dynamic_db']:.1f}",
+              f"voiced_seconds={stats['voiced_seconds']:.2f}"]
+    if "effective_margin_db" in stats:
+        fields.append(f"effective_margin_db={stats['effective_margin_db']:.1f}")
+    fields.append(f"reason={reason}")
+    print("dikte: silence check rejected a recording:", *fields, file=sys.stderr)
+
+
 class Pipeline(QObject):
     stage = pyqtSignal(str)          # human-readable progress line
     finished = pyqtSignal(str, str, str, str)  # raw, final text, warning, language
@@ -222,8 +256,11 @@ class Pipeline(QObject):
         # its recording passed this check the first time.
         if conf["skip_silent"] and retry is None:
             stats = vad.analyse(rms_values, CHUNK_SECONDS, conf["speech_margin_db"])
-            if vad.is_silent(stats, conf["silence_db"], conf["speech_margin_db"],
-                             conf["min_voiced_seconds"]):
+            silent, reason = _silence_verdict(
+                stats, conf["silence_db"], conf["speech_margin_db"],
+                conf["min_voiced_seconds"])
+            if silent:
+                _log_silence(stats, reason)
                 self._discard(wav_path)
                 self.failed.emit(
                     t("No speech detected ({level} dB)", level=round(stats["speech_db"]))
