@@ -184,6 +184,17 @@ TR = {
         "Konuşmanın ayrıca kaydın kendi gürültü tabanının {margin} dB üstüne "
         "çıkması gerekir; bu mutlak taban nadiren değiştirilir. Kısık konuşma "
         "eleniyorsa düşür, gürültü hâlâ geçiyorsa yükselt.",
+    "How far speech has to rise above the recording's own noise floor. "
+    "Lower it if speech gets dropped in a noisy room; raise it if steady "
+    "noise still gets through.":
+        "Konuşmanın, kaydın kendi gürültü tabanının ne kadar üstüne çıkması "
+        "gerektiği. Gürültülü ortamda konuşma eleniyorsa düşür, sabit gürültü "
+        "hâlâ geçiyorsa yükselt.",
+    "A recording with less speech in it than this counts as silent. Lower "
+    "it if single short words get dropped; raise it if a click or a cough "
+    "gets through.":
+        "İçinde bundan daha az konuşma olan kayıt sessiz sayılır. Tek kısa "
+        "kelimeler eleniyorsa düşür, tıklama ya da öksürük geçiyorsa yükselt.",
     "Recording too short, speak for at least 0.3 s": "Ses çok kısa, en az 0,3 saniye konuş",
     "Unexpected error: {error}": "Beklenmeyen hata: {error}",
 
@@ -289,6 +300,8 @@ TR = {
     "Longest recording": "En uzun kayıt",
     " s": " sn",
     "Silence threshold": "Sessizlik eşiği",
+    "Speech margin": "Konuşma payı",
+    "Shortest speech": "En kısa konuşma",
     "Keep audio files ({path})": "Ses kayıtlarını sakla ({path})",
 
     # --- updates --------------------------------------------------------

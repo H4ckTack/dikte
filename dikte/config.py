@@ -3,6 +3,7 @@
 import collections
 import hashlib
 import json
+import math
 import os
 import sys
 import threading
@@ -727,6 +728,17 @@ _SHAPES = {
 }
 
 
+# How far the silence check's numbers may go. Past these it no longer tells
+# speech from silence: a margin under zero counts every chunk as voice, and a
+# shortest speech of minutes drops every dictation. The settings window reads
+# its boxes' ranges from here, so the two cannot drift apart.
+LIMITS = {
+    "silence_db": (-80.0, -20.0),
+    "speech_margin_db": (1.0, 30.0),
+    "min_voiced_seconds": (0.05, 5.0),
+}
+
+
 # Corners used to be stored with Turkish names.
 _CORNER_MIGRATION = {
     "sol-alt": "bottom-left", "sağ-alt": "bottom-right",
@@ -742,6 +754,18 @@ def _local_thread_count(value):
         return max(0, int(value))
     except (TypeError, ValueError, OverflowError):
         return 0
+
+
+def _within_limits(key, value):
+    """`value` as a number inside LIMITS[key], or the default when it is none."""
+    low, high = LIMITS[key]
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return DEFAULTS[key]
+    if isinstance(value, bool) or math.isnan(number):
+        return DEFAULTS[key]
+    return min(high, max(low, number))
 
 
 class Config:
@@ -789,6 +813,8 @@ class Config:
         for key, kind in _SHAPES.items():
             if not isinstance(self.data[key], kind):
                 self.data[key] = type(DEFAULTS[key])(DEFAULTS[key])
+        for key in LIMITS:
+            self.data[key] = _within_limits(key, self.data[key])
         stored_prompt = self.data["cleanup_prompt"].strip()
         if stored_prompt and _fingerprint(stored_prompt) in LEGACY_PROMPTS:
             self.data["cleanup_prompt"] = ""
@@ -813,7 +839,7 @@ class Config:
         return self.data.get(key, DEFAULTS.get(key))
 
     def __setitem__(self, key, value):
-        self.data[key] = value
+        self.data[key] = _within_limits(key, value) if key in LIMITS else value
         if key in ("transcribe_provider", "cleanup_provider", "assistant_provider"):
             self.migrate_providers()
 
