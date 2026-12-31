@@ -86,7 +86,7 @@ def _log_silence(stats, reason):
               f"speech_db={stats['speech_db']:.1f}",
               f"dynamic_db={stats['dynamic_db']:.1f}",
               f"voiced_seconds={stats['voiced_seconds']:.2f}"]
-    if "effective_margin_db" in stats:
+    if stats.get("effective_margin_db") is not None:
         fields.append(f"effective_margin_db={stats['effective_margin_db']:.1f}")
     fields.append(f"reason={reason}")
     print("dikte: silence check rejected a recording:", *fields, file=sys.stderr)

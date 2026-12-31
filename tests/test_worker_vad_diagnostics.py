@@ -13,6 +13,7 @@ import unittest
 from unittest import mock
 
 from dikte import api
+from dikte import config as cfg
 from dikte import i18n
 from dikte import paste
 from dikte import vad
@@ -49,7 +50,7 @@ class SilenceDiagnostics(DikteTest):
         """Stand on a `vad` that has no diagnose(), whichever one is here."""
         self.enterContext(mock.patch.object(vad, "diagnose", None, create=True))
 
-    def run_chain(self, rms):
+    def run_chain(self, rms, retry=None):
         """One run; returns (stderr, failure messages, the transcribe call)."""
         pipeline = worker.Pipeline(self.conf)
         failures = []
@@ -60,7 +61,8 @@ class SilenceDiagnostics(DikteTest):
                                   return_value=("Hello there.", "en")) as call, \
                 mock.patch.object(paste, "copy"), \
                 mock.patch.object(paste, "read_clipboard", return_value=b""):
-            pipeline._work(self.wav, 2.0, rms, False, False)
+            pipeline._work(self.wav, 2.0, rms, False, False,
+                           retry=retry)
         return log.getvalue(), failures, call
 
     def fields(self, log):
@@ -119,6 +121,14 @@ class SilenceDiagnostics(DikteTest):
             log, _, _ = self.run_chain(QUIET)
         self.assertEqual(self.fields(log)["effective_margin_db"], "4.0")
 
+    def test_an_effective_margin_of_none_is_left_out(self):
+        stats = {"noise_db": -80.0, "speech_db": -79.0, "dynamic_db": 1.0,
+                 "voiced_seconds": 0.0, "effective_margin_db": None}
+        with mock.patch.object(vad, "analyse", return_value=stats):
+            log, failures, _ = self.run_chain(QUIET)
+        self.assertNotIn("effective_margin_db", self.fields(log))
+        self.assertEqual(len(failures), 1)
+
     # ---- when nothing is logged -------------------------------------------
 
     def test_nothing_is_logged_with_the_check_switched_off(self):
@@ -130,6 +140,16 @@ class SilenceDiagnostics(DikteTest):
     def test_nothing_is_logged_for_speech(self):
         self.without_diagnose()
         log, failures, call = self.run_chain(SPOKEN)
+        self.assertEqual((log, failures), ("", []))
+        call.assert_called_once()
+
+    def test_a_retry_is_neither_checked_nor_logged(self):
+        """Its recording passed the check the first time round."""
+        self.wav = make_wav(cfg.RECORDINGS_DIR / "kept.wav", speech(2.0))
+        with mock.patch.object(vad, "analyse", wraps=vad.analyse) as check:
+            log, failures, call = self.run_chain(
+                QUIET, retry={"ts": 1.0, "audio": self.wav})
+        check.assert_not_called()
         self.assertEqual((log, failures), ("", []))
         call.assert_called_once()
 
