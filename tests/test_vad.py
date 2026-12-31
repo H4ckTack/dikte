@@ -162,5 +162,115 @@ class Hallucinations(DikteTest):
         self.assertFalse(vad.looks_like_hallucination("thanks for watching", 6.1))
 
 
+class HybridAdaptiveVad(unittest.TestCase):
+    """Hybrid adaptive gate for high-floor digital microphones (Issue #187)."""
+
+    @staticmethod
+    def _rms(db):
+        return 10 ** (db / 20.0)
+
+    def test_issue_187_high_floor_digital_mic_speech_passes(self):
+        # S3: noise_db ~= -17.7 dB, speech_db ~= -12.7 dB, dynamic_db ~= 5.0 dB
+        chunks = [self._rms(-17.7)] * 40 + [self._rms(-12.7)] * 20
+        stats = vad.analyse(chunks, CHUNK, margin_db=10.0)
+        self.assertEqual(stats["effective_margin_db"], 4.0)
+        self.assertGreaterEqual(stats["voiced_seconds"], 0.3)
+        self.assertFalse(vad.is_silent(stats, margin_db=10.0))
+        self.assertEqual(
+            vad.diagnose(stats, margin_db=10.0),
+            (False, vad.REASON_SPEECH_DETECTED),
+        )
+
+    def test_moderate_dynamic_high_floor_speech_passes(self):
+        # S4: noise_db ~= -24.1 dB, speech_db ~= -17.6 dB, dynamic_db ~= 6.5 dB
+        chunks = [self._rms(-24.1)] * 40 + [self._rms(-17.6)] * 20
+        stats = vad.analyse(chunks, CHUNK, margin_db=10.0)
+        self.assertEqual(stats["effective_margin_db"], 4.0)
+        self.assertFalse(vad.is_silent(stats, margin_db=10.0))
+
+    def test_steady_fan_noise_is_still_rejected(self):
+        # S5: -28 +-1.8 dB fan noise has narrow dynamics (< 4.0 dB)
+        pattern = [self._rms(-29.8), self._rms(-28.0), self._rms(-26.2)]
+        stats = vad.analyse(pattern * 20, CHUNK, margin_db=10.0)
+        self.assertEqual(stats["effective_margin_db"], 10.0)
+        self.assertTrue(vad.is_silent(stats, margin_db=10.0))
+        self.assertEqual(
+            vad.diagnose(stats, margin_db=10.0),
+            (True, vad.REASON_INSUFFICIENT_VOICED),
+        )
+
+    def test_loud_narrow_fan_noise_does_not_false_positive(self):
+        pattern = [self._rms(-20.5), self._rms(-19.0), self._rms(-17.5)]
+        stats = vad.analyse(pattern * 20, CHUNK, margin_db=10.0)
+        self.assertEqual(stats["effective_margin_db"], 10.0)
+        self.assertEqual(stats["voiced_seconds"], 0.0)
+        self.assertTrue(vad.is_silent(stats, margin_db=10.0))
+
+    def test_constant_high_tone_hum_is_still_rejected(self):
+        # S6: flat -12 dB tone with dynamic_db == 0.0
+        stats = vad.analyse([self._rms(-12.0)] * 60, CHUNK, margin_db=10.0)
+        self.assertEqual(stats["dynamic_db"], 0.0)
+        self.assertEqual(stats["effective_margin_db"], 10.0)
+        self.assertTrue(vad.is_silent(stats, margin_db=10.0))
+        self.assertEqual(
+            vad.diagnose(stats, margin_db=10.0),
+            (True, vad.REASON_INSUFFICIENT_VOICED),
+        )
+
+    def test_single_transient_click_on_high_floor_is_rejected(self):
+        chunks = [self._rms(-18.0)] * 59 + [self._rms(-12.0)]
+        stats = vad.analyse(chunks, CHUNK, margin_db=10.0)
+        self.assertLess(stats["voiced_seconds"], 0.3)
+        self.assertTrue(vad.is_silent(stats, margin_db=10.0))
+
+    def test_effective_margin_boundary_and_user_override(self):
+        # dynamic_db boundary: 3.9 stays 10.0, 4.0 relaxes to 4.0
+        self.assertEqual(vad.effective_margin_db(-17.7, -13.8, 10.0), 10.0)
+        self.assertAlmostEqual(vad.effective_margin_db(-17.7, -13.7, 10.0), 4.0)
+        # speech_db boundary: -25.1 stays 10.0, -25.0 relaxes to 4.0
+        self.assertEqual(vad.effective_margin_db(-30.0, -25.1, 10.0), 10.0)
+        self.assertEqual(vad.effective_margin_db(-30.0, -25.0, 10.0), 4.0)
+        # noise_db boundary: -35.1 stays 10.0, -35.0 relaxes to 4.0
+        self.assertEqual(vad.effective_margin_db(-35.1, -24.0, 10.0), 10.0)
+        self.assertEqual(vad.effective_margin_db(-35.0, -24.0, 10.0), 4.0)
+        # User loosening is preserved; tightening scales smoothly
+        self.assertEqual(vad.effective_margin_db(-17.7, -12.7, 3.0), 3.0)
+        self.assertAlmostEqual(vad.effective_margin_db(-17.7, -12.7, 15.0), 6.0)
+
+    def test_diagnose_returns_all_expected_reason_codes(self):
+        self.assertEqual(vad.REASON_BELOW_FLOOR, "below_silence_floor")
+        self.assertEqual(vad.REASON_INSUFFICIENT_VOICED, "insufficient_voiced_duration")
+        self.assertEqual(vad.REASON_FLAT_DYNAMICS, "flat_dynamics_near_floor")
+        self.assertEqual(vad.REASON_SPEECH_DETECTED, "speech_detected")
+        self.assertEqual(
+            vad.diagnose({"speech_db": -60.0, "noise_db": -70.0,
+                          "dynamic_db": 10.0, "voiced_seconds": 1.0}),
+            (True, vad.REASON_BELOW_FLOOR),
+        )
+        self.assertEqual(
+            vad.diagnose({"speech_db": -20.0, "noise_db": -30.0,
+                          "dynamic_db": 10.0, "voiced_seconds": 0.1}),
+            (True, vad.REASON_INSUFFICIENT_VOICED),
+        )
+        self.assertEqual(
+            vad.diagnose({"speech_db": -50.0, "noise_db": -54.0,
+                          "dynamic_db": 4.0, "voiced_seconds": 1.0}),
+            (True, vad.REASON_FLAT_DYNAMICS),
+        )
+        self.assertEqual(
+            vad.diagnose({"speech_db": -20.0, "noise_db": -30.0,
+                          "dynamic_db": 10.0, "voiced_seconds": 1.0}),
+            (False, vad.REASON_SPEECH_DETECTED),
+        )
+
+    def test_empty_rms_values_diagnose_and_default_effective_margin(self):
+        stats = vad.analyse([], CHUNK, margin_db=10.0)
+        self.assertEqual(stats["effective_margin_db"], 10.0)
+        self.assertEqual(
+            vad.diagnose(stats, margin_db=10.0),
+            (True, vad.REASON_BELOW_FLOOR),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
