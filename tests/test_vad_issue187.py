@@ -41,6 +41,10 @@ MODERATE_SPEECH = levels((-24.12, 40), (-17.65, 17), (-16.50, 3))     # S4
 FAN_NOISE = levels((-29.71, 1), (-28.00, 1), (-26.22, 1)) * 20        # S5
 STEADY_HUM = levels((-12.00, 60))                                     # S6
 
+# S5 again, but loud enough to pass for speech by level alone: over the -25 dB
+# IP-1 asks of speech, so only its 3 dB of dynamics give it away.
+LOUD_FAN = levels((-20.50, 1), (-19.00, 1), (-17.50, 1)) * 20
+
 
 def silent(rms_values, margin_db=10.0, **thresholds):
     """The decision as worker.py takes it: one margin, given to both halves."""
@@ -231,6 +235,15 @@ class WorkerDecision(test_worker.ChainBase):
                 test_worker.make_wav(self.wav, test_worker.speech(2.0))
                 self.assertThrownAway(self.run_chain(rms=rms), level)
 
+    def test_a_loud_fan_is_thrown_away_unsent(self):
+        stats = vad.analyse(LOUD_FAN, CHUNK)
+        self.assertGreater(stats["speech_db"], -25.0)
+        self.assertAlmostEqual(stats["dynamic_db"], 3.0, places=2)
+        # -17.5 sits between two whole numbers, so the level shown is worked
+        # out the way worker.py does it rather than written down here.
+        self.assertThrownAway(self.run_chain(rms=LOUD_FAN),
+                              round(stats["speech_db"]))
+
     def test_clean_speech_is_pasted(self):
         self.assertPasted(self.run_chain(rms=CLEAN_SPEECH))
 
@@ -242,6 +255,10 @@ class WorkerDecision(test_worker.ChainBase):
     @after_ip1
     def test_the_recording_from_the_issue_is_pasted(self):
         self.assertPasted(self.run_chain(rms=ISSUE_187))
+
+    @after_ip1
+    def test_speech_with_moderate_dynamics_is_pasted(self):
+        self.assertPasted(self.run_chain(rms=MODERATE_SPEECH))
 
     def test_the_margin_from_the_settings_reaches_the_decision(self):
         self.conf["speech_margin_db"] = 5.0
